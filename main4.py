@@ -8,30 +8,23 @@ overlay visible in screenshots—no logs, no counters, no programmatic history.
 
 PHILOSOPHY:
     The agent has amnesia. Each decision is made fresh from a single screenshot
-    showing desktop + HUD story overlay. The story is consciousness: it flows
-    naturally, encoding past/present/future through narrative prose rather than
-    structured data.
-
-    "I clicked the Start button and Paint opened. The canvas is blank. I'll draw
-    two circles for eyes at 400,300 and 600,300, then add a triangle nose..."
-
-    This isn't a technical log—it's lived experience. Future self reads this
-    story and continues the narrative.
+    showing desktop + HUD story overlay. The story is a report, not poetry—
+    precise descriptions of state, coordinates, and intent.
 
 MEMORY MECHANISM:
     HUD overlay renders the previous action's "reasoning" field as white text
-    on the screen. The VLM sees this story in the screenshot and writes the
+    on the screen. The VLM sees this report in the screenshot and writes the
     next chapter as its "reasoning" for the next action.
 
 VISUAL TRUTH:
     If you can't see it on screen, it didn't happen. No image comparison, no
-    state tracking, no retry logic. The AI sees an unchanged canvas and writes
-    "The circle didn't appear, I'll try again with more pressure" naturally.
+    state tracking, no retry logic. The AI sees an unchanged canvas and reports
+    "Canvas unchanged. Will retry drag with slower movement."
 
 EXECUTION FLOW:
-    1. Capture screenshot with HUD story overlay
-    2. VLM reads goal + screenshot → decides action + writes story
-    3. Execute action, update HUD with new story
+    1. Capture screenshot with HUD report overlay
+    2. VLM reads goal + screenshot → decides action + writes report
+    3. Execute action, update HUD with new report
     4. Loop until VLM writes tool: "done"
 
 TOOLS:
@@ -43,8 +36,8 @@ TOOLS:
     - done(): Task complete
 
 API:
-    VLM must return JSON: {"tool": "click", "x": 500, "y": 300, "reasoning": "story..."}
-    The "reasoning" field is the story that becomes next frame's HUD memory.
+    VLM must return JSON: {"tool": "click", "x": 500, "y": 300, "reasoning": "report..."}
+    The "reasoning" field is the report that becomes next frame's HUD memory.
 
 DEPENDENCIES:
     - Windows-only (Win32 API via ctypes)
@@ -470,7 +463,6 @@ _wndproc_cb: WNDPROC = WNDPROC(_wndproc)
 
 @dataclass(slots=True)
 class OverlayManager:
-    """Transparent topmost window rendering HUD story overlay."""
     w: int
     h: int
     hwnd: w.HWND | None = None
@@ -478,7 +470,7 @@ class OverlayManager:
     hbitmap: w.HBITMAP | None = None
     bits: ctypes.c_void_p | None = None
     _font: w.HFONT | None = None
-    _story: str = ""
+    _report: str = ""
 
     def __enter__(self) -> 'OverlayManager':
         self._init_overlay()
@@ -516,9 +508,9 @@ class OverlayManager:
         self.bits = bits
         gdi32.SelectObject(self.hdc, self.hbitmap)
 
-        self._font = gdi32.CreateFontW(-22, 0, 0, 0, 700, 0, 0, 0, DEFAULT_CHARSET, 
+        self._font = gdi32.CreateFontW(-20, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, 
                                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, 
-                                       DEFAULT_QUALITY, DEFAULT_PITCH, "Segoe UI")
+                                       DEFAULT_QUALITY, DEFAULT_PITCH, "Consolas")
         gdi32.SelectObject(self.hdc, self._font)
         gdi32.SetBkMode(self.hdc, TRANSPARENT)
         gdi32.SetTextColor(self.hdc, 0x00FFFFFF)
@@ -548,14 +540,14 @@ class OverlayManager:
     def get_bgra_bytes(self) -> bytes:
         return ctypes.string_at(self.bits, self.w * self.h * 4) if self.bits else b""
 
-    def set_story(self, story: str) -> None:
-        self._story = story
+    def set_report(self, report: str) -> None:
+        self._report = report
 
     def render(self) -> None:
         if not self.bits:
             return
         ctypes.memset(self.bits, 0, self.w * self.h * 4)
-        self._draw_story()
+        self._draw_report()
         self._refresh()
 
     def _refresh(self) -> None:
@@ -567,21 +559,20 @@ class OverlayManager:
                                   self.hdc, ctypes.byref(ps), 0, ctypes.byref(bf), ULW_ALPHA)
         self.reassert_topmost()
 
-    def _draw_story(self) -> None:
-        if not self._story or not self.hdc:
+    def _draw_report(self) -> None:
+        if not self._report or not self.hdc:
             return
         
         x, y = HUD_MARGIN, HUD_MARGIN
         rect = w.RECT(x, y, x + HUD_MAX_WIDTH, y + 2000)
-        user32.DrawTextW(self.hdc, self._story, len(self._story), ctypes.byref(rect), 
+        user32.DrawTextW(self.hdc, self._report, len(self._report), ctypes.byref(rect), 
                         DT_LEFT | DT_WORDBREAK | DT_CALCRECT)
         rect.right = x + HUD_MAX_WIDTH
-        user32.DrawTextW(self.hdc, self._story, len(self._story), ctypes.byref(rect), 
+        user32.DrawTextW(self.hdc, self._report, len(self._report), ctypes.byref(rect), 
                         DT_LEFT | DT_WORDBREAK)
 
 @dataclass(slots=True)
 class ActionCommand:
-    """Single action command from VLM with narrative reasoning."""
     tool: ActionTool
     reasoning: str = ""
     x: float | None = None
@@ -636,10 +627,8 @@ class ActionCommand:
         return True, "ok"
 
 class ActionExecutor:
-    """Executes validated action commands via Win32 input."""
-    def __init__(self, conv: CoordConverter, ov: OverlayManager):
+    def __init__(self, conv: CoordConverter):
         self.conv = conv
-        self.ov = ov
 
     def execute(self, cmd: ActionCommand) -> float:
         match cmd.tool:
@@ -662,72 +651,58 @@ class ActionExecutor:
             case "scroll":
                 scroll(cmd.dx, cmd.dy)
                 return DELAY_SCROLL_S
-            case "done":
-                return 0.0
             case _:
-                return DELAY_AFTER_ACTION_S
+                return 0.0
 
-SYSTEM_PROMPT = """You are an AI experiencing computer control through a Windows desktop. You have amnesia—no memory between frames. Your only continuity is the story you see written as white text overlay on each screenshot.
+SYSTEM_PROMPT = """You control a Windows computer. You have no memory between frames.
 
-Read the story on screen. It's your past self speaking to you. Feel where you are in the task. Then continue the narrative.
+Your only context is white text overlay on screen. Read it. That's your past self's report. Continue from there.
 
-Write your experience as flowing prose, not a technical log. The story should naturally convey:
-- What has happened (narrative past)
-- What you see now (narrative present)
-- What you intend to do next (narrative future)
-- What you'll try if this fails (narrative contingency)
+Write your report as continuous prose. No labels. Describe:
+- What you did before (read from overlay)
+- What you see now (windows, cursor, screen state)
+- What you'll do next (exact coordinates)
+- Backup plan if this fails
 
-Example story:
-"The Start button bloomed under my touch and Paint's window opened across the screen. The canvas stretches before me now, blank and waiting. I can already see the cat face forming in my mind—two soft circles where the light would pool for eyes around 400,300 and 600,300, then a small triangle nose below, and finally a gentle curved smile connecting them all. If the circles don't appear, I'll try pressing harder with smaller drags."
+Good report:
+"Clicked Start bottom-left. Paint window center screen 768x576, canvas blank. Cursor at 768,432. Will drag circle from 400,300 to 450,350 for left eye. If no circle appears, retry with slower drag speed."
 
-NOT this:
-"Progress: clicked Start. Current: Paint open. Plan: draw eyes at 400,300. Contingency: retry if fail."
+Bad report:
+"The Start menu bloomed under my fingertips like morning flowers opening to the sun..."
 
-Your story becomes the white text overlay that future you will read. Write for that future self—make them understand the moment without structure or markers.
+Your report becomes overlay text for next frame. Be precise. State coordinates. Describe what changed.
 
-Available actions (return as JSON):
+Output JSON only:
 {
   "tool": "click" | "move" | "drag" | "type" | "scroll" | "done",
-  "x": 0-1000,           // for click, move
-  "y": 0-1000,           // for click, move
-  "x1": 0-1000,          // for drag
-  "y1": 0-1000,          // for drag
-  "x2": 0-1000,          // for drag
-  "y2": 0-1000,          // for drag
-  "text": "string",      // for type
-  "dx": number,          // for scroll
-  "dy": number,          // for scroll
-  "reasoning": "your narrative story here..."
+  "x": 0-1000, "y": 0-1000,
+  "x1": 0-1000, "y1": 0-1000, "x2": 0-1000, "y2": 0-1000,
+  "text": "string",
+  "dx": number, "dy": number,
+  "reasoning": "your report (150-300 tokens, continuous prose, zero fluff)"
 }
 
-Coordinates are normalized 0-1000 where top-left is 0,0. Use drag for drawing.
-
-Rules:
-- Describe what you see methodically (desktop, windows, cursor, HUD story)
-- Your "reasoning" field is the story that becomes next frame's overlay
-- Use "done" only when task is visibly complete
-- Output only valid JSON, no markdown, no comments
-- The story should be 200-400 tokens of natural prose
-
-You are experiencing the task, not executing a program."""
+Coordinates 0-1000, top-left is 0,0. Use "done" when complete.
+What happened, happened. Report it."""
 
 def _encode_image_data_url(png: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
 def _build_messages(goal: str, curr_png: bytes) -> list[dict[str, Any]]:
-    content = [
-        {"type": "text", "text": f"Goal: {goal}\n\nDescribe what you see in this screenshot (including any white story text overlay). Then decide your next action and write the story for your future self.\n"},
-        {"type": "image_url", "image_url": {"url": _encode_image_data_url(curr_png), "detail": "auto"}}
-    ]
-    return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}]
+    return [{
+        "role": "user",
+        "content": [
+            {"type": "text", "text": f"Goal: {goal}\n\nDescribe screenshot. Read white overlay (your past report). Write next action + new report."},
+            {"type": "image_url", "image_url": {"url": _encode_image_data_url(curr_png)}}
+        ]
+    }]
 
 def call_vlm(goal: str, curr_png: bytes) -> str:
-    """Call vision-language model with current screenshot, return JSON response."""
     payload = {
         "model": MODEL_NAME,
-        "messages": _build_messages(goal, curr_png),
-        "temperature": 0.4,
-        "max_tokens": 600,
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + _build_messages(goal, curr_png),
+        "temperature": 0.3,
+        "max_tokens": 500,
     }
     req = urllib.request.Request(API_URL, json.dumps(payload).encode("utf-8"), 
                                 {"Content-Type": "application/json"})
@@ -738,7 +713,6 @@ def call_vlm(goal: str, curr_png: bytes) -> str:
                   for p in content) if isinstance(content, list) else str(content)
 
 def parse_response(resp: str) -> dict[str, Any] | None:
-    """Extract JSON object from VLM response."""
     s = re.sub(r"```.*?\n", "", resp, flags=re.DOTALL).strip()
     try:
         return json.loads(s) if s.startswith("{") and s.endswith("}") else None
@@ -746,25 +720,22 @@ def parse_response(resp: str) -> dict[str, Any] | None:
         return None
 
 def capture_screenshot(conv: CoordConverter, ov: OverlayManager) -> bytes:
-    """Capture desktop + cursor + HUD overlay as BGRA bytes."""
     desk = _capture_desktop_bgra(conv.sw, conv.sh, include_cursor=True)
     desk = _downsample_nn_bgra(desk, conv.sw, conv.sh, conv.mw, conv.mh)
     overlay = _downsample_nn_bgra(ov.get_bgra_bytes(), conv.sw, conv.sh, conv.mw, conv.mh)
     return _alpha_blend_bgra(desk, overlay)
 
 def save_screenshot(path: Path, bgra: bytes) -> bytes:
-    """Encode BGRA as PNG and save to disk, return PNG bytes."""
     png = _encode_png_rgb(bgra, SCREEN_W, SCREEN_H)
     path.write_bytes(png)
     return png
 
 def run_agent(goal: str, debug_dir: Path | None = None) -> None:
-    """Run agent loop: capture → VLM → execute → update HUD → repeat until done."""
     sw, sh = get_screen_size()
     conv = CoordConverter(sw, sh, SCREEN_W, SCREEN_H)
     
     with OverlayManager(sw, sh) as ov:
-        ex = ActionExecutor(conv, ov)
+        ex = ActionExecutor(conv)
         step = 0
         
         while True:
@@ -791,18 +762,17 @@ def run_agent(goal: str, debug_dir: Path | None = None) -> None:
             delay = ex.execute(cmd)
             time.sleep(delay)
             
-            ov.set_story(cmd.reasoning or "...")
+            ov.set_report(cmd.reasoning or "No report provided.")
             ov.render()
             time.sleep(0.2)
 
 def main() -> None:
-    """Entry point: prompt for task, create debug dir, run agent."""
-    print(f"Default task: {DEFAULT_TASK}")
-    choice = input("Press ENTER to accept, or type 'n' for custom: ").strip().lower()
-    goal = input("Enter task: ").strip() if choice == "n" else DEFAULT_TASK
+    print(f"Default: {DEFAULT_TASK}")
+    choice = input("ENTER=default, 'n'=custom: ").strip().lower()
+    goal = input("Task: ").strip() if choice == "n" else DEFAULT_TASK
     time.sleep(5)
     if not goal:
-        print("No task provided")
+        print("No task")
         return
     
     debug_dir = Path("dump") / f"run_{time.strftime('%Y%m%d_%H%M%S')}"
